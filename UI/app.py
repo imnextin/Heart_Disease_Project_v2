@@ -7,6 +7,8 @@ import numpy as np
 import pandas as pd
 import streamlit as st
 import joblib
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
 
 
 MODEL_PATH = os.path.join("models", "final_model.pkl")
@@ -34,6 +36,21 @@ def load_model(path: str):
                 f"Failed to load model at {path}. Tried joblib and pickle. "
                 f"joblib error: {joblib_err}; pickle error: {pickle_err}"
             )
+
+
+@st.cache_resource(show_spinner=False)
+def load_scaler(feature_path: str):
+    features = pd.read_csv(feature_path)
+    target = pd.read_csv(os.path.join("data", "clean_y.csv")).iloc[:, 0]
+    train_features, _, _, _ = train_test_split(
+        features,
+        target,
+        test_size=0.2,
+        random_state=42,
+    )
+    scaler = StandardScaler()
+    scaler.fit(train_features)
+    return scaler
 
 
 @st.cache_data(show_spinner=False)
@@ -116,6 +133,28 @@ def build_input_vector(
 
 def render_single_prediction_ui(feature_columns: List[str]) -> Tuple[pd.DataFrame | None, bool]:
     groups = split_feature_groups(feature_columns)
+    category_labels = {
+        "sex": {"0": "Female", "1": "Male"},
+        "cp": {
+            "1": "Typical angina",
+            "2": "Atypical angina",
+            "3": "Non-anginal pain",
+            "4": "Asymptomatic",
+        },
+        "restecg": {
+            "0": "Normal",
+            "1": "ST-T wave abnormality",
+            "2": "Left ventricular hypertrophy",
+        },
+        "slope": {"1": "Upsloping", "2": "Flat", "3": "Downsloping"},
+        "fbs": {"0": "120 mg/dL or less", "1": "Above 120 mg/dL"},
+        "exang": {"0": "No", "1": "Yes"},
+        "thal": {
+            "3.0": "Normal",
+            "6.0": "Fixed defect",
+            "7.0": "Reversible defect",
+        },
+    }
 
     st.subheader("Patient Information")
 
@@ -136,13 +175,41 @@ def render_single_prediction_ui(feature_columns: List[str]) -> Tuple[pd.DataFram
     def options_from_group(cols: List[str]) -> List[str]:
         return [c.split("_", 1)[1] for c in cols]
 
-    sex_opt = st.selectbox("Sex", options_from_group(groups["sex"]))
-    cp_opt = st.selectbox("Chest Pain Type (cp)", options_from_group(groups["cp"]))
-    restecg_opt = st.selectbox("Resting ECG (restecg)", options_from_group(groups["restecg"]))
-    slope_opt = st.selectbox("Slope of ST Segment (slope)", options_from_group(groups["slope"]))
-    fbs_opt = st.selectbox("Fasting Blood Sugar > 120 mg/dl (fbs)", options_from_group(groups["fbs"]))
-    exang_opt = st.selectbox("Exercise-induced Angina (exang)", options_from_group(groups["exang"]))
-    thal_opt = st.selectbox("Thalassemia (thal)", options_from_group(groups["thal"]))
+    sex_opt = st.selectbox(
+        "Sex",
+        options_from_group(groups["sex"]),
+        format_func=lambda value: category_labels["sex"].get(value, value),
+    )
+    cp_opt = st.selectbox(
+        "Chest Pain Type",
+        options_from_group(groups["cp"]),
+        format_func=lambda value: category_labels["cp"].get(value, value),
+    )
+    restecg_opt = st.selectbox(
+        "Resting ECG",
+        options_from_group(groups["restecg"]),
+        format_func=lambda value: category_labels["restecg"].get(value, value),
+    )
+    slope_opt = st.selectbox(
+        "Slope of ST Segment",
+        options_from_group(groups["slope"]),
+        format_func=lambda value: category_labels["slope"].get(value, value),
+    )
+    fbs_opt = st.selectbox(
+        "Fasting Blood Sugar (>120 mg/dL)",
+        options_from_group(groups["fbs"]),
+        format_func=lambda value: category_labels["fbs"].get(value, value),
+    )
+    exang_opt = st.selectbox(
+        "Exercise-induced Angina",
+        options_from_group(groups["exang"]),
+        format_func=lambda value: category_labels["exang"].get(value, value),
+    )
+    thal_opt = st.selectbox(
+        "Thalassemia",
+        options_from_group(groups["thal"]),
+        format_func=lambda value: category_labels["thal"].get(value, value),
+    )
 
     if st.button("Predict", type="primary"):
         user_inputs = {
@@ -212,6 +279,7 @@ def main():
     # Load model and feature schema
     feature_columns = load_feature_columns(CLEANED_X_PATH)
     model = load_model(MODEL_PATH)
+    scaler = load_scaler(CLEANED_X_PATH)
 
     tab_single, tab_batch, tab_docs = st.tabs(["Single Prediction", "Batch Prediction", "Documentation"])
 
@@ -219,7 +287,7 @@ def main():
         single_df, ready = render_single_prediction_ui(feature_columns)
         if ready and single_df is not None:
             try:
-                pred = model.predict(single_df)[0]
+                pred = model.predict(scaler.transform(single_df))[0]
                 # Try probas if available
                 proba_text = ""
                 if hasattr(model, "predict_proba"):
@@ -237,7 +305,8 @@ def main():
         df = render_batch_prediction_ui(feature_columns)
         if df is not None and st.button("Run Batch Predictions"):
             try:
-                preds = model.predict(df)
+                scaled_df = scaler.transform(df)
+                preds = model.predict(scaled_df)
                 out = df.copy()
                 out["prediction"] = preds
                 if hasattr(model, "predict_proba"):
